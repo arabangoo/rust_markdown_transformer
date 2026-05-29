@@ -22,9 +22,9 @@ CLI/Python 사용법, 새 포맷 추가 방법, 빌드/테스트 절차를 모�
 8. [Semantic Chunking](#8-semantic-chunking)
 9. [CLI 도구 (`rmt`)](#9-cli-도구-rmt)
 10. [Python 바인딩 (PyO3)](#10-python-바인딩-pyo3)
-11. [새 포맷 파서 추가하기](#11-새-포맷-파서-추가하기)
-12. [빌드 · Feature 조합 · 테스트](#12-빌드--feature-조합--테스트)
-13. [독립성과 라이선스 가드레일](#13-독립성과-라이선스-가드레일)
+11. [서비스 파이프라인에 붙이기 (통합 레시피)](#11-서비스-파이프라인에-붙이기-통합-레시피)
+12. [새 포맷 파서 추가하기](#12-새-포맷-파서-추가하기)
+13. [빌드 · Feature 조합 · 테스트](#13-빌드--feature-조합--테스트)
 14. [디렉토리 구조](#14-디렉토리-구조)
 15. [라이선스](#15-라이선스)
 
@@ -420,11 +420,20 @@ cat input.pdf | rmt convert --from pdf > output.md
 
 ### 빌드
 
+루트의 `pyproject.toml`(maturin 백엔드)이 빌드 메타데이터를 제공한다. abi3 휠이라 Python 3.9+ 단일 휠로 호환된다.
+`[tool.maturin] features = ["python"]` 덕분에 `--features python` 을 생략해도 된다.
+
 ```bash
+# (a) 개발용 — 현재 venv 에 즉시 설치
 pip install maturin
-maturin develop --release --features python
-# 또는 배포용 wheel:
-maturin build --release --features python
+maturin develop --release
+
+# (b) 배포 휠 빌드
+maturin build --release             # target/wheels/rust_markdown_transformer-*.whl
+pip install target/wheels/rust_markdown_transformer-*.whl
+
+# (c) GitHub 소스에서 바로 설치 (설치 머신에 Rust 툴체인 필요)
+pip install "git+https://github.com/<사용자>/<레포>"
 ```
 
 ### API
@@ -461,7 +470,145 @@ for path in Path("./corpus").rglob("*"):
 
 ---
 
-## 11. 새 포맷 파서 추가하기
+## 11. 서비스 파이프라인에 붙이기 (통합 레시피)
+
+이 라이브러리는 단독 실행 앱이 아니라 **당신의 ingestion 파이프라인에 박아 넣는 코어 의존성**이다.
+"포맷별 로더 분기"를 입력 단 한 곳으로 흡수하는 것이 핵심 가치다. 호스트 환경에 따라 아래 표면 중 하나를 고른다.
+
+| 호스트 | 표면 | 설치 |
+|---|---|---|
+| Python RAG (LangChain/LlamaIndex/자체) | Python 모듈 | `pip install "git+https://github.com/<사용자>/<레포>"` |
+| Rust 서비스 | crate | `Cargo.toml` 에 git 의존성 |
+| 타 언어 / 셸 / 배치 / 오케스트레이션 | CLI(`rmt`) | `cargo install --git <url> rust_markdown_transformer --features cli` |
+
+### 11.1 Python RAG 파이프라인 — 포맷 분기 제거
+
+기존에 포맷마다 다른 로더로 분기하던 코드를 **입력 단 한 줄**로 대체한다.
+
+```python
+# Before — 포맷마다 별도 로더 (python-docx / pdfminer / pyhwp / BeautifulSoup ...)
+# After — 포맷 무관 단일 진입점
+import rust_markdown_transformer as rmt
+md = rmt.convert_to_markdown(path)   # docx/pptx/xlsx/hwpx/pdf/html/md 전부
+```
+
+**LangChain** — `MarkdownHeaderTextSplitter` 와 직결:
+
+```python
+from langchain.text_splitter import MarkdownHeaderTextSplitter
+import rust_markdown_transformer as rmt
+
+md = rmt.convert_to_markdown("./contract.hwpx")
+splitter = MarkdownHeaderTextSplitter(headers_to_split_on=[("#", "h1"), ("##", "h2")])
+docs = splitter.split_text(md)        # 이후 embedding/indexing 은 그대로
+```
+
+**LlamaIndex** — `MarkdownNodeParser` 와 직결:
+
+```python
+from llama_index.core import Document
+from llama_index.core.node_parser import MarkdownNodeParser
+import rust_markdown_transformer as rmt
+
+md = rmt.convert_to_markdown("./report.pdf")
+nodes = MarkdownNodeParser().get_nodes_from_documents([Document(text=md)])
+```
+
+**자체 인제스트 워커** — 코퍼스 순회 → 청킹 → 임베딩 → 벡터 DB. 미지원 파일 skip, 파일 해시로 idempotent 재인제스트:
+
+```python
+import hashlib, json
+from pathlib import Path
+import rust_markdown_transformer as rmt
+
+def ingest(corpus: str, collection):
+    for path in Path(corpus).rglob("*"):
+        if not path.is_file() or not rmt.is_supported(str(path)):
+            continue
+        try:
+            chunks = json.loads(rmt.convert_to_chunks(str(path), max_tokens=512, overlap=64))
+        except RuntimeError as e:           # 손상 파일 등은 건너뛰고 계속
+            print(f"skip {path}: {e}")
+            continue
+        points = []
+        for i, c in enumerate(chunks):
+            doc_id = hashlib.sha1(f"{path}:{i}".encode()).hexdigest()  # 재실행 시 upsert 멱등
+            points.append({
+                "id": doc_id,
+                "vector": embed(c["content"]),
+                "payload": {
+                    "text": c["content"],
+                    "heading_path": c["heading_path"],   # 계층 검색·citation 메타
+                    "source": str(path),
+                    "source_format": c["metadata"]["source_format"],
+                },
+            })
+        collection.upsert(points=points)
+```
+
+**Dual-track 저장** — 검색용 Markdown + 안전망 IR JSON 동시 적재 (멀티모달/정밀 citation 대비):
+
+```python
+md = rmt.convert_to_markdown(path)        # 임베딩·검색용
+ir = rmt.convert_to_ir_json(path)         # 병합셀 표/원본 구조 보존 — object storage 등에 보관
+vector_db.upsert(chunks=split(md), metadata={"ir_ref": store_blob(ir)})
+```
+
+### 11.2 Rust 서비스에 임베드
+
+```toml
+[dependencies]
+rust_markdown_transformer = { git = "https://github.com/<사용자>/<레포>", tag = "v0.1.0" }
+```
+
+파싱은 동기·CPU 바운드이므로, async 서버(axum/actix)에서는 `spawn_blocking` 으로 감싼다.
+업로드 바이트는 [`parse_reader`](#62-parserregistry) 로 직접 처리(파일 저장 불필요):
+
+```rust
+use std::io::Cursor;
+use rust_markdown_transformer::{MarkdownRenderer, ParserRegistry};
+
+// 예: axum 핸들러 — 업로드된 문서 바이트 → Markdown
+async fn convert_handler(filename: String, bytes: Vec<u8>) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let registry = ParserRegistry::with_defaults();
+        let ext = std::path::Path::new(&filename)
+            .extension().and_then(|e| e.to_str());
+        let doc = registry
+            .parse_reader(&mut Cursor::new(bytes), &filename, ext)
+            .map_err(|e| e.to_string())?;
+        Ok(MarkdownRenderer::render(&doc))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+```
+
+다수 파일 배치는 `rayon` 으로 병렬화하면 된다(소비자 측에서 `par_iter`).
+
+### 11.3 타 언어 / 셸 / 오케스트레이션 — CLI 래핑
+
+Python·Rust 가 아닌 스택(Java/Node/Go 등)이나 배치 잡에서는 `rmt` 바이너리를 subprocess 로 호출한다.
+
+```bash
+# 컨테이너/배치: 디렉토리 통째로 변환
+rmt batch /data/raw -o /data/markdown --parallel 8
+
+# 파이프라인 스테이지: 청킹 JSONL 을 다음 단계로 스트리밍
+rmt chunk /data/raw/report.pdf --max-tokens 512 -o - | my-embedder --stdin
+```
+
+```python
+# 예: Airflow / cron 등에서 subprocess 호출 (언어 무관 통합)
+import subprocess
+subprocess.run(["rmt", "batch", "./raw", "-o", "./md", "--parallel", "8"], check=True)
+```
+
+> 단일 정적 바이너리라 컨테이너 이미지에 `rmt` 하나만 넣으면 된다 — JVM/Node/Python 런타임 의존이 없다.
+
+---
+
+## 12. 새 포맷 파서 추가하기
 
 코어를 전혀 건드리지 않고 서드파티 crate 에서도 파서를 끼울 수 있다.
 
@@ -501,7 +648,7 @@ OOXML 계열(ZIP+XML)이라면 `parsers::ooxml::OoxmlPackage` 헬퍼로 zip 을 
 
 ---
 
-## 12. 빌드 · Feature 조합 · 테스트
+## 13. 빌드 · Feature 조합 · 테스트
 
 ```bash
 # 기본: 전 포맷 + zero FFI (정적 단일 바이너리)
@@ -524,31 +671,6 @@ cargo run --example convert -- ./some.docx   # 단일 파일 변환 예제
 
 테스트는 외부 파일 의존 없이 **OOXML/HWPX zip 과 PDF 를 테스트 안에서 합성**해 각 파서·렌더러·청커·
 레지스트리 디스패치를 결정적으로 검증한다(`tests/integration.rs`).
-
----
-
-## 13. 독립성과 라이선스 가드레일
-
-이 crate 의 정체성은 **Apache-2.0 + 정적 단일 바이너리**다. 이를 지키기 위한 규율:
-
-### 금지
-
-- 다른 문서 변환 프로젝트를 **포크/dependency/subprocess** 로 끌어오기 (npm·JVM·Python 런타임 요구 금지).
-- C/C++ 네이티브 라이브러리 **FFI 의존을 기본 활성** (정적 빌드 불가).
-- **copyleft(GPL/LGPL/AGPL/MPL/SSPL) 코드의 의존·링크·subprocess·코드 복사 — 알고리즘 학습 목적의 열람조차 금지.**
-  (예: `poppler`/`Xpdf`(GPL), `MuPDF`·`Ghostscript`(AGPL)) — Apache-2.0 와 라이선스 충돌.
-
-### 허용
-
-- 외부 프로젝트 **알고리즘만 학습 후 pure Rust 재구현** — 단, 출처가 Apache-2.0/MIT/BSD/ISC 일 때만.
-  copyleft 면 코드를 보지 말고 **공개 표준 스펙(ISO 32000-1 PDF, ECMA-376 OOXML, HWP/OWPML 등)·논문**
-  으로 독립(clean-room) 구현한다.
-- 작고 검증된 **pure Rust building block crate** 의존(`zip`, `quick-xml`, `calamine`, `scraper`, `pulldown-cmark`,
-  `lopdf`, `pdf-extract` 등 — 모두 Apache-2.0/MIT/BSD).
-- 고품질 FFI 처리(PDFium, Tesseract 등)는 **명시 opt-in feature** 로만. 기본 빌드는 pure Rust 로 전 포맷 동작.
-
-> **요약**: "베껴도 되지만 끌어오지 마라. GPL 은 보지도 마라." 현재 의존성 트리는 전부 비-copyleft 이며
-> 기본 빌드에 FFI/subprocess 가 없다.
 
 ---
 
