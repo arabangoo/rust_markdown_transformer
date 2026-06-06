@@ -331,15 +331,15 @@ pub enum ConvertError {                // 레지스트리 상위 API 에러
 
 ## 7. 지원 포맷별 동작과 한계
 
-| 포맷 | 확장자 | 구현 엔진 | 추출 항목 | 현재 한계 |
-|---|---|---|---|---|
-| **DOCX** | `docx` | `zip`+`quick-xml` | 헤딩(styles.xml 매핑), 단락, **굵게/기울임/취소선**, 표, 목록, **이미지(base64 data URI)**, 제목/작성자(core.xml) | 번호 목록은 비순서로 취급, 하이퍼링크 텍스트만, 표 셀 안 이미지는 생략 |
-| **PPTX** | `pptx` | `zip`+`quick-xml` | 슬라이드별 제목→h2, 본문 단락, **굵게/기울임**, **표(DrawingML), 이미지**, 슬라이드 경계→PageBreak, 슬라이드 수 | 도형/발표자 노트 미추출 |
-| **XLSX** | `xlsx` `xlsm` | `calamine` | 시트별 제목→h2, 사용영역→표, 빈 행/열 trim | 병합셀은 첫 셀 값만, 수식은 계산값(문자열) |
-| **HWPX** | `hwpx` | `zip`+`quick-xml` | 헤딩(header.xml `Outline N`), 단락, 표, **이미지(BinData)**, 제목(content.hpf) | 글자모양(굵게/기울임)은 charPr 참조라 미보존 |
-| **PDF** | `pdf` | `pdf-extract`+`lopdf` | 본문 텍스트(**한글 CID/ToUnicode 포함**), **폰트크기 기반 헤딩**, **XY-Cut 읽기순서(다단 분리)**, **표 복원(좌표 군집 Stream 방식)**, **내장 이미지(JPEG/JP2)**, 단락, 제목/작성자/페이지 수 | 표는 괘선 없는 명확한 격자만(병합셀·여러 줄 셀·괘선 기반 미지원), 내장 이미지는 JPEG/JP2 한정(Flate/raw 미지원), 복잡 비정형 레이아웃 정확도 보통, 스캔 PDF 텍스트는 빈 문서(fallback) |
-| **HTML** | `html` `htm` `xhtml` | `scraper` | `<article>/<main>/<body>` 우선, 헤딩/단락/목록(중첩)/표/코드/인용/이미지/링크/강조 | `<script>/<style>/<nav>/<header>/<footer>/<aside>` 제거, JS 렌더링 미지원 |
-| **Markdown** | `md` `markdown` `mdown` `mkd` | `pulldown-cmark` | 헤딩/단락/목록/표/코드/인용/링크/이미지/강조 **재정규화** | 각주/수식/raw HTML 블록 미처리 |
+| 포맷 | 확장자 | 구현 엔진 | 추출 항목 |
+|---|---|---|---|
+| **DOCX** | `docx` | `zip`+`quick-xml` | 헤딩(styles.xml 매핑), 단락, **굵게/기울임/취소선**, 표, 목록, **이미지(base64 data URI)**, 제목/작성자(core.xml) |
+| **PPTX** | `pptx` | `zip`+`quick-xml` | 슬라이드별 제목→h2, 본문 단락, **굵게/기울임**, **표(DrawingML), 이미지**, 슬라이드 경계→PageBreak, 슬라이드 수 |
+| **XLSX** | `xlsx` `xlsm` | `calamine` | 시트별 제목→h2, 사용영역→표, 빈 행/열 trim |
+| **HWPX** | `hwpx` | `zip`+`quick-xml` | 헤딩(header.xml `Outline N`), 단락, 표, **이미지(BinData)**, 제목(content.hpf) |
+| **PDF** | `pdf` | `pdf-extract`+`lopdf` | 본문 텍스트(**한글 CID/ToUnicode 포함**), **폰트크기 기반 헤딩**, **XY-Cut 읽기순서(다단 분리)**, **표 복원(좌표 군집 Stream 방식)**, **내장 이미지(JPEG/JP2)**, 단락, 제목/작성자/페이지 수 |
+| **HTML** | `html` `htm` `xhtml` | `scraper` | `<article>/<main>/<body>` 우선, 헤딩/단락/목록(중첩)/표/코드/인용/이미지/링크/강조 |
+| **Markdown** | `md` `markdown` `mdown` `mkd` | `pulldown-cmark` | 헤딩/단락/목록/표/코드/인용/링크/이미지/강조 **재정규화** |
 
 공통:
 - 입력 선두 **UTF-8 BOM 은 자동 제거**된다.
