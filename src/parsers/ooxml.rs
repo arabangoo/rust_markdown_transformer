@@ -157,8 +157,10 @@ pub(crate) fn decode_xml_bytes(bytes: &[u8], fmt: &'static str, name: &str) -> R
     if bytes.len() >= 2 && (bytes[..2] == [0xFF, 0xFE] || bytes[..2] == [0xFE, 0xFF]) {
         let le = bytes[0] == 0xFF;
         let u16s: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| if le { u16::from_le_bytes(*c) } else { u16::from_be_bytes(*c) })
             .collect();
         return String::from_utf16(&u16s).map_err(|e| ParseError::encoding(fmt, format!("{name}: {e}")));
     }
@@ -276,5 +278,20 @@ impl ImageLoader {
                 None,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_xml_bytes;
+
+    #[test]
+    fn utf16_parts_with_bom() {
+        let le = [0xFF, 0xFE, b'<', 0, 0x00, 0xAC, b'>', 0];
+        assert_eq!(decode_xml_bytes(&le, "t", "x").unwrap(), "<가>");
+        let be = [0xFE, 0xFF, 0, b'a', 0xAC, 0x00];
+        assert_eq!(decode_xml_bytes(&be, "t", "x").unwrap(), "a가");
+        let utf8 = "\u{feff}<a/>".as_bytes();
+        assert_eq!(decode_xml_bytes(utf8, "t", "x").unwrap(), "<a/>");
     }
 }
